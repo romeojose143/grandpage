@@ -464,6 +464,30 @@ body{font-family:var(--body-font);font-size:16px;line-height:1.65}
 
 /* Stable viewport measurement: mobile address-bar animation must not change the pinned scene size. */
 .viewport-probe{position:fixed;inset:0 auto auto 0;width:0;height:100vh;height:100svh;visibility:hidden;pointer-events:none;contain:strict}
+
+/* Keep the camera stage inside the usable phone viewport, with the header and contact bar separate. */
+@media (max-width:900px){
+  .hero-stage{--minimum-scene-height:390px}
+  .depth-running .hero-stage{position:sticky;top:var(--header-height);height:var(--scene-height);min-height:0}
+  .depth-running .hero-content{min-height:0;height:100%}
+  .depth-compact.depth-running .hero-content{padding-block:12px 8px}
+  .depth-compact.depth-running .hero .eyebrow{font-size:10px;margin-bottom:6px;letter-spacing:.08em}
+  .depth-compact.depth-running .hero h1{font-size:clamp(31px,8.7vw,57px);line-height:1.02;letter-spacing:-.035em}
+  .depth-compact.depth-running .hero-subtitle{font-size:11px;letter-spacing:.13em;margin-top:7px}
+  .depth-compact.depth-running .hero-description{display:none}
+  .depth-compact.depth-running .hero-actions{margin-top:auto;gap:7px}
+  .depth-compact.depth-running .hero-actions .button{min-height:44px;padding:9px 8px;font-size:12px}
+  .depth-compact.depth-running .hero-bottom{margin-top:6px;padding-top:6px;justify-content:space-between}
+  .depth-compact.depth-running .hero-landmark{display:none}
+  .depth-compact.depth-running .motion-toggle{min-height:40px;padding-block:7px}
+  .depth-compact.depth-running .depth-near-left{bottom:107px;width:70%;max-width:calc((var(--scene-height) - 200px) * 1.5);left:-7%}
+  .depth-compact.depth-running .depth-near-right{bottom:calc(107px + min(10vw,42px));width:61%;max-width:calc((var(--scene-height) - 210px) * 1.5);right:-6%}
+}
+@media(max-width:360px){
+  .depth-compact.depth-running .hero h1{font-size:30px}
+  .depth-compact.depth-running .hero-actions .button{font-size:11px}
+}
+.depth-static .depth-scroll-hint,.depth-static .depth-meter{display:none}
 </style>
 </head>
 <body id="top">
@@ -727,6 +751,8 @@ function createSceneDepth(scene) {
   let renderedX = 0, renderedY = 0, renderedProgress = 0;
   let lastPaintTime = null;
   let stableHeight = window.innerHeight;
+  let motionDistance = 1;
+  let holdDistance = 1;
   const damp = (value, target, blend) => Math.abs(value - target) < .0005 ? target : value + (target - value) * blend;
   const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -740,8 +766,14 @@ function createSceneDepth(scene) {
     pinned = enabled && sceneHeight >= minimumSceneHeight;
     root.style.setProperty('--header-height', `${headerHeight}px`);
     root.style.setProperty('--scene-height', `${Math.max(390, sceneHeight)}px`);
-    root.style.setProperty('--scene-travel', `${Math.round(stableHeight * (window.innerWidth <= 700 ? 0.42 : 0.48))}px`);
+    motionDistance = Math.max(1, Math.round(stableHeight * (window.innerWidth <= 700 ? .42 : .48)));
+    // Keep a small pinned runway after the camera arrives at its final position.
+    // A fast swipe must not mix page movement and an unfinished camera movement.
+    holdDistance = Math.max(64, Math.round(stableHeight * (window.innerWidth <= 900 ? .13 : .1)));
+    root.style.setProperty('--scene-travel', `${motionDistance + holdDistance}px`);
     root.classList.toggle('depth-running', pinned);
+    root.classList.toggle('depth-compact', pinned && window.innerWidth <= 900 && sceneHeight < 580);
+    root.classList.toggle('depth-static', !pinned);
   }
   function paint(now) {
     frame = 0;
@@ -756,11 +788,20 @@ function createSceneDepth(scene) {
     const cardBounds = slots.map(slot => slot.getBoundingClientRect());
     const stageHeight = stage.offsetHeight;
     const stageWidth = stage.clientWidth;
-    const distance = pinned ? Math.max(1, hero.offsetHeight - stageHeight) : Math.max(1, stageHeight * .38);
-    const targetProgress = clamp((headerHeight - bounds.top) / distance, 0, 1);
+    const travelled = Math.max(0, headerHeight - bounds.top);
+    const pinnedTravel = Math.max(1, hero.offsetHeight - stageHeight);
+    const distance = Math.max(1, Math.min(motionDistance, pinnedTravel));
+    const targetProgress = pinned ? clamp(travelled / distance, 0, 1) : 0;
     const heroVisible = bounds.bottom > headerHeight && bounds.top < window.innerHeight;
     if (heroVisible) {
       renderedProgress = damp(renderedProgress, targetProgress, blend);
+      if (pinned && travelled >= distance) {
+        // Finish within the pinned runway, and finish exactly before the scene releases.
+        const holdProgress = clamp((travelled - distance) / Math.max(1, pinnedTravel - distance), 0, 1);
+        renderedProgress = Math.max(renderedProgress, 1 - .06 * (1 - holdProgress));
+        if (travelled >= pinnedTravel - 1) renderedProgress = 1;
+      }
+      if (!pinned) renderedProgress = 0;
       renderedX = damp(renderedX, pointerX, blend);
       renderedY = damp(renderedY, pointerY, blend);
       renderer.render(renderedProgress, stageWidth, stageHeight, renderedX, renderedY);
