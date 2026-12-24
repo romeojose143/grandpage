@@ -461,9 +461,13 @@ body{font-family:var(--body-font);font-size:16px;line-height:1.65}
 @media(max-height:730px){.depth-running .hero h1{font-size:clamp(39px,8vh,68px)}.depth-running .hero-subtitle{font-size:12px}.depth-running .hero-actions{margin-top:auto}.depth-running .hero-bottom{margin-top:8px}}
 @media(prefers-reduced-motion:reduce){.depth-art::after{mix-blend-mode:normal}.button,.service-card{transition:none!important}}
 
+
+/* Stable viewport measurement: mobile address-bar animation must not change the pinned scene size. */
+.viewport-probe{position:fixed;inset:0 auto auto 0;width:0;height:100vh;height:100svh;visibility:hidden;pointer-events:none;contain:strict}
 </style>
 </head>
 <body id="top">
+  <div class="viewport-probe" aria-hidden="true"></div>
   <a class="skip-link" href="#main">Skip to content</a>
   <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <defs>
@@ -544,7 +548,7 @@ body{font-family:var(--body-font);font-size:16px;line-height:1.65}
         <a class="button button-outline" href="https://maps.app.goo.gl/dxxqudqB79ZkRN4i7" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#icon-pin"></use></svg>Get Directions</a>
       </div>
     <div class="hero-bottom">
-      <span class="depth-scroll-hint">Scroll to animate<svg class="icon" aria-hidden="true"><use href="#icon-arrow"></use></svg></span>
+      <span class="depth-scroll-hint">Scroll to explore<svg class="icon" aria-hidden="true"><use href="#icon-arrow"></use></svg></span>
       <p class="hero-landmark"><svg class="icon" aria-hidden="true"><use href="#icon-pin"></use></svg>Opp. Devamatha CMI Public School · Patturaikkal</p>
       <button class="motion-toggle" type="button" aria-pressed="false" hidden>Motion: Off</button>
     </div>
@@ -698,7 +702,7 @@ function createSceneDepth(scene) {
   };
 }
 
-// A short natural touch or wheel scroll triggers a complete, eased cinematic motion.
+// Native touch/wheel scrolling drives the same visible depth on every screen size.
 (() => {
   const hero = document.querySelector('.hero');
   const stage = document.querySelector('.hero-stage');
@@ -709,6 +713,7 @@ function createSceneDepth(scene) {
   const meter = document.querySelector('.depth-meter span');
   const header = document.querySelector('.site-header');
   const bar = document.querySelector('.mobile-contact-bar');
+  const viewportProbe = document.querySelector('.viewport-probe');
   if (!hero || !stage || !visitImage || !toggle || !meter || !header) return;
   const renderer = createSceneDepth(stage);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -719,52 +724,55 @@ function createSceneDepth(scene) {
   let headerHeight = 0;
   let pinned = false;
   let pointerX = 0, pointerY = 0;
-  const triggerDistance = 14; // CSS pixels of deliberate scroll
-  const motionDuration = 1650;  // milliseconds
-  let motionStartedAt = null;
-  let sceneProgress = 0;
+  let renderedX = 0, renderedY = 0, renderedProgress = 0;
+  let lastPaintTime = null;
+  let stableHeight = window.innerHeight;
+  const damp = (value, target, blend) => Math.abs(value - target) < .0005 ? target : value + (target - value) * blend;
   const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   function layout() {
     headerHeight = header.offsetHeight;
     const barHeight = bar ? bar.offsetHeight : 0;
-    const sceneHeight = window.innerHeight - headerHeight - barHeight;
+    stableHeight = viewportProbe?.offsetHeight || window.innerHeight;
+    const sceneHeight = stableHeight - headerHeight - barHeight;
     // Larger foreground vehicles need room below the heading and above the actions.
     const minimumSceneHeight = parseFloat(getComputedStyle(stage).getPropertyValue('--minimum-scene-height')) || 390;
     pinned = enabled && sceneHeight >= minimumSceneHeight;
     root.style.setProperty('--header-height', `${headerHeight}px`);
     root.style.setProperty('--scene-height', `${Math.max(390, sceneHeight)}px`);
-    root.style.setProperty('--scene-travel', `${Math.round(window.innerHeight * (window.innerWidth <= 700 ? 0.42 : 0.48))}px`);
+    root.style.setProperty('--scene-travel', `${Math.round(stableHeight * (window.innerWidth <= 700 ? 0.42 : 0.48))}px`);
     root.classList.toggle('depth-running', pinned);
   }
   function paint(now) {
     frame = 0;
     if (!enabled || document.hidden) return;
-    const height = window.innerHeight;
+    const height = stableHeight;
+    // Interpolate toward the user's actual scroll position; never advance to the end on its own.
+    const dt = lastPaintTime === null ? 16 : clamp(now - lastPaintTime, 1, 48);
+    lastPaintTime = now;
+    const blend = 1 - Math.exp(-dt / 82);
     const bounds = hero.getBoundingClientRect();
     const visitBounds = visit.getBoundingClientRect();
     const cardBounds = slots.map(slot => slot.getBoundingClientRect());
     const stageHeight = stage.offsetHeight;
     const stageWidth = stage.clientWidth;
-    // A small natural swipe starts a full, time-based camera move.
-    // No scroll interception, scroll snapping, timer while off-screen or device sensors.
-    const visible = bounds.bottom > headerHeight && bounds.top < height;
-    const travelled = Math.max(0, headerHeight - bounds.top);
-    if (travelled <= 3) {
-      motionStartedAt = null;
-      sceneProgress = 0;
-    }
-    if (visible && travelled >= triggerDistance && motionStartedAt === null) {
-      motionStartedAt = now;
-    }
-    if (motionStartedAt !== null) {
-      const t = clamp((now - motionStartedAt) / motionDuration, 0, 1);
-      sceneProgress = t * t * (3 - 2 * t); // ease-in-out, with an exact finish
-      if (visible && t < 1) schedule();
-    }
-    if (visible) {
-      renderer.render(sceneProgress, stageWidth, stageHeight, pointerX, pointerY);
-      meter.style.transform = `scaleX(${sceneProgress})`;
+    const distance = pinned ? Math.max(1, hero.offsetHeight - stageHeight) : Math.max(1, stageHeight * .38);
+    const targetProgress = clamp((headerHeight - bounds.top) / distance, 0, 1);
+    const heroVisible = bounds.bottom > headerHeight && bounds.top < window.innerHeight;
+    if (heroVisible) {
+      renderedProgress = damp(renderedProgress, targetProgress, blend);
+      renderedX = damp(renderedX, pointerX, blend);
+      renderedY = damp(renderedY, pointerY, blend);
+      renderer.render(renderedProgress, stageWidth, stageHeight, renderedX, renderedY);
+      meter.style.transform = `scaleX(${renderedProgress})`;
+      if (Math.abs(renderedProgress - targetProgress) > .0005 ||
+          Math.abs(renderedX - pointerX) > .0005 ||
+          Math.abs(renderedY - pointerY) > .0005) schedule();
+    } else {
+      // Off-screen changes need no animation frames.
+      renderedProgress = targetProgress;
+      renderedX = pointerX;
+      renderedY = pointerY;
     }
     if (visitBounds.bottom > 0 && visitBounds.top < height) {
       const p = clamp((height - visitBounds.top) / (height + visitBounds.height), 0, 1);
@@ -794,7 +802,7 @@ function createSceneDepth(scene) {
     else if (wasInHero && !enabled) window.scrollTo({ top: Math.max(0, oldScrollY + oldBounds.top - headerHeight), behavior: 'instant' });
     if (!enabled) {
       pointerX = 0; pointerY = 0;
-      motionStartedAt = null; sceneProgress = 0;
+      renderedX = 0; renderedY = 0; renderedProgress = 0; lastPaintTime = null;
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
       renderer.reset();
@@ -816,7 +824,7 @@ function createSceneDepth(scene) {
   window.addEventListener('scroll', schedule, { passive: true });
   window.addEventListener('resize', () => { layout(); schedule(); }, { passive: true });
   window.addEventListener('pageshow', () => { layout(); schedule(); });
-  document.addEventListener('visibilitychange', schedule);
+  document.addEventListener('visibilitychange', () => { lastPaintTime = null; schedule(); });
   reduced.addEventListener('change', updateMode);
   updateMode();
 })();
